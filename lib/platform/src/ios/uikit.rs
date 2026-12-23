@@ -177,6 +177,8 @@ unsafe extern "C" {
 		&'static NSString;
 	/// Posted before the software keyboard (or its accessory bar) moves.
 	pub static UIKeyboardWillChangeFrameNotification: &'static NSString;
+	/// Posted after the responder-based edit menu (`UIMenuController`) hides.
+	pub static UIMenuControllerDidHideMenuNotification: &'static NSString;
 	/// The keyboard's end frame (an `NSValue` of a `CGRect` in screen
 	/// coordinates) in that notification.
 	pub static UIKeyboardFrameEndUserInfoKey: &'static NSString;

@@ -100,8 +100,8 @@ use crate::{
 	DRect, Event, WebInspector, WebNav, WebProxy, WebStore, WebViewEvent, WebViewId, WebViewLook,
 	keycodes::vk,
 	layers::{
-		even_corners, holes_mask, in_hole, intersect, layer_transform, pixels, rounded, set_mask,
-		set_raster,
+		HoleMask, even_corners, in_hole, intersect, layer_transform, pixels, rounded,
+		set_hole_mask, set_mask, set_raster,
 	},
 };
 
@@ -839,7 +839,7 @@ pub struct FrameIvars {
 	/// Its place in the stacking order (higher: in front).
 	pub(super) rank: Cell<usize>,
 	/// Its layer mask while holes cut it.
-	holes:           RefCell<Option<Retained<CAShapeLayer>>>,
+	holes:           RefCell<Option<HoleMask>>,
 }
 
 define_class!(
@@ -1176,12 +1176,7 @@ impl Placement<'_> {
 		};
 		let look = self.look.borrow();
 		let slot = &self.frame.ivars().holes;
-		if look.holes.is_empty() {
-			set_mask(&layer, slot, None);
-			return;
-		}
-		let path = holes_mask(self.shown(), &look.holes);
-		set_mask(&layer, slot, Some(&path));
+		set_hole_mask(&layer, slot, self.shown(), &look.holes);
 	}
 }
 

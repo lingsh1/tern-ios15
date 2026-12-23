@@ -481,6 +481,11 @@ define_class!(
 				}
 			}
 		}
+
+		#[unsafe(method(stencilMenuHidden:))]
+		fn menu_hidden(&self, _notification: &NSNotification) {
+			self.ivars().edit_items.set(None);
+		}
 	}
 
 	// SAFETY: every `UIPencilInteractionDelegate` method is optional. The
@@ -1613,6 +1618,12 @@ impl StencilView {
 					None,
 				);
 			}
+			center.addObserver_selector_name_object(
+				observer,
+				sel!(stencilMenuHidden:),
+				Some(uikit::UIMenuControllerDidHideMenuNotification),
+				None,
+			);
 		}
 		iv.client.replace(Some(Client { app, host }));
 		iv.attached.set(true);
@@ -1888,24 +1899,47 @@ impl StencilView {
 		self.reload_input_views();
 	}
 
-	/// Shows the system edit menu `menu` (a `UIEditMenuInteraction`,
-	/// replacing one that shows) beside its rect: the items it offers that
-	/// the view can perform ([`offers`]; Paste only while the pasteboard
+	/// Shows the system edit menu `menu` beside its rect: the items it offers
+	/// that the view can perform ([`offers`]; Paste only while the pasteboard
 	/// holds text), each reaching the app as its [`Event::Command`] through
 	/// `copy:`, `cut:`, `paste:` and `selectAll:` on the view, made first
-	/// responder for them. Shows nothing when it would offer nothing.
+	/// responder for them. Uses `UIEditMenuInteraction` where UIKit has it
+	/// (iOS 16+), else the responder-based `UIMenuController` (iOS 15).
+	/// Shows nothing when it would offer nothing.
 	pub(crate) fn show_edit_menu(&self, menu: &EditMenu) {
 		let commands =
 			[EditCommand::Copy, EditCommand::Cut, EditCommand::Paste, EditCommand::SelectAll];
 		if !commands.into_iter().any(|command| offers(menu, command)) {
 			return;
 		}
+		let iv = self.ivars();
 		let (Some(class), Some(configurations)) =
 			(AnyClass::get(c"UIEditMenuInteraction"), AnyClass::get(c"UIEditMenuConfiguration"))
 		else {
+			let Some(menu_class) = AnyClass::get(c"UIMenuController") else {
+				return;
+			};
+			iv.edit_items.set(Some(*menu));
+			let r = menu.rect.as_drect();
+			iv.edit_rect.set(r);
+			// SAFETY: `sharedMenuController` returns the singleton
+			// `UIMenuController`; `setTargetRect:inView:` takes a rect and
+			// this responder view; `update` refreshes its items;
+			// `setMenuVisible:animated:` takes two BOOLs. The menu asks this
+			// view `canPerformAction:withSender:` and calls the
+			// `copy:`/`cut:`/`paste:`/`selectAll:` methods below.
+			unsafe {
+				let first: bool = msg_send![self, isFirstResponder];
+				if !first {
+					let _: bool = msg_send![self, becomeFirstResponder];
+				}
+				let controller: Retained<AnyObject> = msg_send![menu_class, sharedMenuController];
+				let _: () = msg_send![&*controller, setTargetRect: cg(r), inView: self];
+				let _: () = msg_send![&*controller, update];
+				let _: () = msg_send![&*controller, setMenuVisible: true, animated: true];
+			}
 			return;
 		};
-		let iv = self.ivars();
 		let interaction = iv.edit_menu.get_or_init(|| {
 			let delegate: &AnyObject = self;
 			// SAFETY: `initWithDelegate:` is the interaction's initializer,
@@ -2445,11 +2479,13 @@ impl StencilView {
 		match lift {
 			Lift::Tap => self.forget_typed(),
 			Lift::Taken => {
-				let in_field = {
-					let document = self.ivars().document.borrow();
-					document.writes_at(document.press_start())
-				};
-				if in_field && self.ivars().text_interaction.borrow().is_some() {
+				// The text interaction begins only inside the focused field
+				// (`text_interaction_should_begin`), so a touch it took that
+				// lifts without moving is a tap on that field. Do not ask the
+				// document's copy of the field frame here: a field placed in a
+				// sheet can lag a frame behind, and the tap must raise the
+				// keyboard all the same.
+				if self.ivars().text_interaction.borrow().is_some() {
 					self.tapped(kind);
 				}
 			},

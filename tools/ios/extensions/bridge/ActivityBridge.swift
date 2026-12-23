@@ -1,7 +1,10 @@
 // The C surface of Tern's Live Activity, for the Rust app: a static library
-// (`libTernActivityBridge.a`) compiled for the app's own deployment target
-// (iOS 16.0) whose ActivityKit use sits behind `@available(iOS 17.2, *)`,
-// which keeps ActivityKit weak-linked.
+// (`libTernActivityBridge.a`). The full bridge below is compiled only when the
+// app's deployment target is iOS 17.2 or later; it imports ActivityKit and
+// AppIntents and guards their use with @available(iOS 17.2, *). For iOS 15/16
+// or older targets, tools/ios/build.sh compiles ActivityBridgeStub.swift
+// instead, which exports the same five C functions without importing either
+// framework.
 //
 // The declarations, as C (Rust declares them by hand). Strings are
 // NUL-terminated UTF-8, read before the call returns; every function may be

@@ -18,15 +18,14 @@
 # device: aarch64-apple-ios, signed when TERN_IOS_IDENTITY (a codesigning
 # identity) and TERN_IOS_PROFILE (a .mobileprovision for so.stencil.tern or the
 # team's wildcard) are set; otherwise left unsigned. Each bundle is signed
-# with the entitlements of its own profile, so the extension is built only
-# when TERN_IOS_PROFILE_NOTIFY names a .mobileprovision for
-# so.stencil.tern.TernNotify; without it the app ships alone (build.sh says
-# so) and pushed notifications show the gateway's fallback text. Likewise
-# TERN_IOS_PROFILE_ACTIVITY, a .mobileprovision for
-# so.stencil.tern.TernActivity: without it the Live Activity has nothing to
-# draw it and does not show. And TERN_IOS_PROFILE_SHARE, a .mobileprovision
-# for so.stencil.tern.TernShare: without it Tern is not in the share sheet.
-# Push needs more than the team's wildcard
+# with the entitlements of its own profile, so a signed build embeds an
+# extension only when its own profile is named: TERN_IOS_PROFILE_NOTIFY
+# (so.stencil.tern.TernNotify), TERN_IOS_PROFILE_ACTIVITY
+# (so.stencil.tern.TernActivity) and TERN_IOS_PROFILE_SHARE
+# (so.stencil.tern.TernShare); without it that extension is left out (build.sh
+# says so). An unsigned device build builds the notification and share
+# extensions unsigned and embeds them for a signer such as TrollStore's ldid
+# step to give them entitlements. Push needs more than the team's wildcard
 # grants: the app's profile must carry Push Notifications
 # (`aps-environment`) and every profile the app group group.so.stencil.tern;
 # tools/ios/dev-profiles.sh (`just tern-ios-profiles`) makes development
@@ -37,9 +36,12 @@
 # executable as a static library, libTernActivityBridge.a, which this script
 # compiles with swiftc and hands to the link through the target's RUSTFLAGS
 # together with what a Swift library needs from it; no build script knows of
-# it, so cargo builds and checks the iOS targets without Swift. The buttons
-# of the activity need Metadata.appintents in the app, which
-# appintentsmetadataprocessor makes from the bridge.
+# it, so cargo builds and checks the iOS targets without Swift. When the
+# deployment target is below iOS 17.2 (the default is 15.0), this script
+# compiles ActivityBridgeStub.swift instead of the ActivityKit/AppIntents
+# sources and omits the TernActivity extension and App Intents metadata.
+# For 17.2 and later, the activity's buttons need Metadata.appintents in the
+# app, which appintentsmetadataprocessor makes from the full bridge.
 # Cargo builds the dev profile, --release's or the one named (TestFlight
 # builds `ci`), handing it CARGO_ARGS. With --objects cargo builds nothing:
 # DIR is the unpacked link of a device build compiled on Linux
@@ -107,15 +109,43 @@ if [[ -n $objects && $kind != device ]]; then
 	exit 2
 fi
 
-for tool in swiftc appintentsmetadataprocessor; do
+# An unsigned device build embeds the notification and share extensions
+# unsigned too, for a post-build signer (TrollStore's ldid step) to entitle.
+unsigned_device=0
+if [[ $kind == device ]]; then
+	if [[ -z ${TERN_IOS_IDENTITY:-} || -z ${TERN_IOS_PROFILE:-} ]]; then
+		unsigned_device=1
+	fi
+fi
+
+export IPHONEOS_DEPLOYMENT_TARGET=$ios_target
+# Live Activities and their App Intents only exist from iOS 17.2. For lower
+# deployment targets the app links a Foundation-free stub bridge instead of
+# ActivityKit/AppIntents sources, and no App Intents metadata is generated.
+# TERN_IOS_LIVE_ACTIVITY=0/1 forces the choice; the default follows the target.
+IFS=. read -r ios_major ios_minor _ <<<"$IPHONEOS_DEPLOYMENT_TARGET"
+ios_major=$((10#$ios_major))
+ios_minor=$((10#${ios_minor:-0}))
+live_activity_auto=0
+if ((ios_major > 17 || (ios_major == 17 && ios_minor >= 2))); then
+	live_activity_auto=1
+fi
+case ${TERN_IOS_LIVE_ACTIVITY:-auto} in
+auto) live_activity=$live_activity_auto ;;
+0 | 1) live_activity=$TERN_IOS_LIVE_ACTIVITY ;;
+*) echo "build.sh: TERN_IOS_LIVE_ACTIVITY must be 0, 1 or unset" >&2; exit 2 ;;
+esac
+
+ios_tools=(swiftc)
+[[ $live_activity == 1 ]] && ios_tools+=(appintentsmetadataprocessor)
+for tool in "${ios_tools[@]}"; do
 	xcrun --sdk "$sdk" --find "$tool" >/dev/null 2>&1 || {
-		echo "build.sh: Xcode's $tool is missing for the $sdk SDK (the Live Activity's bridge and" \
-			"extensions are built with it): install Xcode, or name one in DEVELOPER_DIR" >&2
+		echo "build.sh: Xcode's $tool is missing for the $sdk SDK (the bridge and extensions are built" \
+			"with it): install Xcode, or name one in DEVELOPER_DIR" >&2
 		exit 1
 	}
 done
 
-export IPHONEOS_DEPLOYMENT_TARGET=$ios_target
 sdk_path=$(xcrun --sdk "$sdk" --show-sdk-path)
 toolchain=$(dirname "$(dirname "$(dirname "$(xcrun --sdk "$sdk" --find swiftc)")")")
 extensions=$PWD/tools/ios/extensions
@@ -123,23 +153,30 @@ simulator=
 [[ $kind == sim ]] && simulator=-simulator
 
 # libTernActivityBridge.a (tools/ios/extensions/bridge): the C functions
-# lib/platform calls for the Live Activity, the App Intents of its
-# buttons, and the opener of a content state's sealed text, without which
-# it shows no state. It is compiled for the app's deployment target and guards
-# ActivityKit with @available, which leaves that framework weak-linked. -wmo
-# makes it one object file. The const values, gathered for the protocols
-# Xcode gathers them for (bridge/appintents-protocols.json), are what the
-# App Intents metadata is made from below.
+# lib/platform calls for the Live Activity and the App Intents of its
+# buttons. With Live Activities built in (iOS 17.2+ target), this is the full
+# bridge compiled for the app's deployment target; it guards ActivityKit with
+# @available, which leaves that framework weak-linked, and -wmo makes it one
+# object file. Its const values (gathered for bridge/appintents-protocols.json)
+# are what the App Intents metadata is made from below. For older targets the
+# stub provides the same five C symbols without importing ActivityKit or
+# AppIntents, so the executable cannot autolink unavailable frameworks.
 bridge=$PWD/target/ios/$kind/bridge
-bridge_sources=(
-	"$extensions/shared/ActivityState.swift"
-	"$extensions/shared/ActivityAttributes.swift"
-	"$extensions/shared/ActivityText.swift"
-	"$extensions/shared/AnswerIntent.swift"
-	"$extensions/shared/KeyStore.swift"
-	"$extensions/shared/Sealed.swift"
-	"$extensions/bridge/ActivityBridge.swift"
-)
+if [[ $live_activity == 1 ]]; then
+	bridge_sources=(
+		"$extensions/shared/ActivityState.swift"
+		"$extensions/shared/ActivityAttributes.swift"
+		"$extensions/shared/ActivityText.swift"
+		"$extensions/shared/AnswerIntent.swift"
+		"$extensions/shared/KeyStore.swift"
+		"$extensions/shared/Sealed.swift"
+		"$extensions/bridge/ActivityBridge.swift"
+	)
+	bridge_extra=("$extensions/bridge/appintents-protocols.json")
+else
+	bridge_sources=("$extensions/bridge/ActivityBridgeStub.swift")
+	bridge_extra=()
+fi
 mkdir -p "$bridge"
 # The library is compiled again when its sources, compiler or SDK changed.
 # Cargo does not watch what a link argument names: a profile whose executable
@@ -149,15 +186,18 @@ mkdir -p "$bridge"
 stamp=$({
 	xcrun --sdk "$sdk" swiftc --version 2>&1
 	xcrun --sdk "$sdk" --show-sdk-build-version
-	echo "$target $IPHONEOS_DEPLOYMENT_TARGET"
-	cat "${bridge_sources[@]}" "$extensions/bridge/appintents-protocols.json"
+	echo "$target $IPHONEOS_DEPLOYMENT_TARGET live_activity=$live_activity"
+	cat "${bridge_sources[@]}" ${bridge_extra[@]+"${bridge_extra[@]}"}
 } | shasum -a 256)
 if [[ ! -f $bridge/libTernActivityBridge.a || $(cat "$bridge/stamp" 2>/dev/null) != "$stamp" ]]; then
+	bridge_flags=()
+	if [[ $live_activity == 1 ]]; then
+		bridge_flags+=(-emit-const-values-path "$bridge/TernActivityBridge.swiftconstvalues"
+			-Xfrontend -const-gather-protocols-file -Xfrontend "$extensions/bridge/appintents-protocols.json")
+	fi
 	xcrun --sdk "$sdk" swiftc -target "arm64-apple-ios$IPHONEOS_DEPLOYMENT_TARGET$simulator" -sdk "$sdk_path" \
 		-parse-as-library -emit-library -static -wmo -O -module-name TernActivityBridge \
-		-emit-const-values-path "$bridge/TernActivityBridge.swiftconstvalues" \
-		-Xfrontend -const-gather-protocols-file -Xfrontend "$extensions/bridge/appintents-protocols.json" \
-		-o "$bridge/libTernActivityBridge.a" "${bridge_sources[@]}"
+		${bridge_flags[@]+"${bridge_flags[@]}"} -o "$bridge/libTernActivityBridge.a" "${bridge_sources[@]}"
 	echo "$stamp" >"$bridge/stamp"
 fi
 if [[ -z $objects && (! -f $bridge/$profile.dependency_info || $(cat "$bridge/linked-$profile" 2>/dev/null) != "$stamp") ]]; then
@@ -236,6 +276,14 @@ if [[ $profile != debug ]]; then
 else
 	cp "target/$target/$profile/tern" "$app/Tern"
 fi
+if [[ $live_activity == 0 ]]; then
+	linked=$(xcrun otool -L "$app/Tern")
+	echo "$linked"
+	if grep -Eq '/(ActivityKit|AppIntents)\.framework/' <<<"$linked"; then
+		echo "build.sh: iOS $IPHONEOS_DEPLOYMENT_TARGET app links ActivityKit/AppIntents; the stub bridge must not import them" >&2
+		exit 1
+	fi
+fi
 version=${TERN_VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)}
 version=${version%%[-+]*}
 # The SDK and Xcode, as Xcode records them: `xcodebuild -version` prints
@@ -248,7 +296,7 @@ IFS=. read -r xcode_major xcode_minor xcode_patch <<<"$(sed -n 's/^Xcode //p' <<
 # and platform filled in, the SDK and Xcode added.
 info_plist() { # <template> <bundle>
 	sed -e "s/@VERSION@/$version/g" -e "s/@BUILD@/${TERN_IOS_BUILD_NUMBER:-$version}/g" \
-		-e "s/@PLATFORM@/$platform/g" "$1" >"$2/Info.plist"
+		-e "s/@PLATFORM@/$platform/g" -e "s/@MINIMUM_OS_VERSION@/$IPHONEOS_DEPLOYMENT_TARGET/g" "$1" >"$2/Info.plist"
 	/usr/libexec/PlistBuddy \
 		-c "Add :BuildMachineOSBuild string $(sw_vers -buildVersion)" \
 		-c 'Add :DTCompiler string com.apple.compilers.llvm.clang.1_0' \
@@ -318,35 +366,40 @@ plutil -lint "$app/Info.plist" >/dev/null
 # With it in the app (and not in the extension that draws them) the system
 # performs their intents in the app's process. The sources are named by the
 # very paths swiftc was given, and the executable is the one cargo linked,
-# before any stripping.
-printf '%s\n' "${bridge_sources[@]}" >"$work/TernActivityBridge.SwiftFileList"
-echo "$bridge/TernActivityBridge.swiftconstvalues" >"$work/TernActivityBridge.SwiftConstValuesFileList"
-: >"$work/TernActivityBridge.DependencyMetadataFileList"
-: >"$work/TernActivityBridge.DependencyStaticMetadataFileList"
-xcrun --sdk "$sdk" appintentsmetadataprocessor \
-	--toolchain-dir "$toolchain" \
-	--module-name TernActivityBridge \
-	--sdk-root "$sdk_path" \
-	--xcode-version "$(sed -n 's/^Build version //p' <<<"$xcode")" \
-	--platform-family iOS \
-	--deployment-target "$IPHONEOS_DEPLOYMENT_TARGET" \
-	--bundle-identifier "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" \
-	--output "$PWD/$app" \
-	--target-triple "arm64-apple-ios$IPHONEOS_DEPLOYMENT_TARGET$simulator" \
-	--binary-file "$PWD/target/$target/$profile/tern" \
-	--dependency-file "$bridge/$profile.dependency_info" \
-	--stringsdata-file "$work/TernActivityBridge.stringsdata" \
-	--source-file-list "$work/TernActivityBridge.SwiftFileList" \
-	--metadata-file-list "$work/TernActivityBridge.DependencyMetadataFileList" \
-	--static-metadata-file-list "$work/TernActivityBridge.DependencyStaticMetadataFileList" \
-	--swift-const-vals-list "$work/TernActivityBridge.SwiftConstValuesFileList" \
-	--compile-time-extraction --deployment-aware-processing --validate-assistant-intents \
-	--no-app-shortcuts-localization >"$work/appintents.log" 2>&1 || { cat "$work/appintents.log" >&2; exit 1; }
-if [[ ! -f $app/Metadata.appintents/extract.actionsdata ]]; then
-	cat "$work/appintents.log" >&2
-	echo "build.sh: appintentsmetadataprocessor made no Metadata.appintents: the Live Activity's" \
-		"buttons would do nothing" >&2
-	exit 1
+# before any stripping. Targets below iOS 17.2 have no Live Activities, so
+# their stub bridge has no intents to extract.
+if [[ $live_activity == 1 ]]; then
+	printf '%s\n' "${bridge_sources[@]}" >"$work/TernActivityBridge.SwiftFileList"
+	echo "$bridge/TernActivityBridge.swiftconstvalues" >"$work/TernActivityBridge.SwiftConstValuesFileList"
+	: >"$work/TernActivityBridge.DependencyMetadataFileList"
+	: >"$work/TernActivityBridge.DependencyStaticMetadataFileList"
+	xcrun --sdk "$sdk" appintentsmetadataprocessor \
+		--toolchain-dir "$toolchain" \
+		--module-name TernActivityBridge \
+		--sdk-root "$sdk_path" \
+		--xcode-version "$(sed -n 's/^Build version //p' <<<"$xcode")" \
+		--platform-family iOS \
+		--deployment-target "$IPHONEOS_DEPLOYMENT_TARGET" \
+		--bundle-identifier "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" \
+		--output "$PWD/$app" \
+		--target-triple "arm64-apple-ios$IPHONEOS_DEPLOYMENT_TARGET$simulator" \
+		--binary-file "$PWD/target/$target/$profile/tern" \
+		--dependency-file "$bridge/$profile.dependency_info" \
+		--stringsdata-file "$work/TernActivityBridge.stringsdata" \
+		--source-file-list "$work/TernActivityBridge.SwiftFileList" \
+		--metadata-file-list "$work/TernActivityBridge.DependencyMetadataFileList" \
+		--static-metadata-file-list "$work/TernActivityBridge.DependencyStaticMetadataFileList" \
+		--swift-const-vals-list "$work/TernActivityBridge.SwiftConstValuesFileList" \
+		--compile-time-extraction --deployment-aware-processing --validate-assistant-intents \
+		--no-app-shortcuts-localization >"$work/appintents.log" 2>&1 || { cat "$work/appintents.log" >&2; exit 1; }
+	if [[ ! -f $app/Metadata.appintents/extract.actionsdata ]]; then
+		cat "$work/appintents.log" >&2
+		echo "build.sh: appintentsmetadataprocessor made no Metadata.appintents: the Live Activity's" \
+			"buttons would do nothing" >&2
+		exit 1
+	fi
+else
+	echo "build.sh: skipping App Intents metadata (target iOS $IPHONEOS_DEPLOYMENT_TARGET has no Live Activities)" >&2
 fi
 
 # TernNotify.appex, the Notification Service Extension that opens the sealed
@@ -354,7 +407,7 @@ fi
 # tests its Swift on the Mac). swiftc compiles and links it; an extension's
 # entry point is Foundation's NSExtensionMain, not a `main` of its own.
 notify="$app/PlugIns/TernNotify.appex"
-if [[ $kind == sim || -n ${TERN_IOS_PROFILE_NOTIFY:-} ]]; then
+if [[ $kind == sim || -n ${TERN_IOS_PROFILE_NOTIFY:-} || $unsigned_device == 1 ]]; then
 	triple=arm64-apple-ios$IPHONEOS_DEPLOYMENT_TARGET
 	swift_flags=()
 	if [[ $kind == sim ]]; then
@@ -389,7 +442,9 @@ fi
 # its preview, tools/ios/extensions/preview, shoots it on a simulator). It
 # exists from iOS 17.2, where the activity's API does.
 activity="$app/PlugIns/TernActivity.appex"
-if [[ $kind == sim || -n ${TERN_IOS_PROFILE_ACTIVITY:-} ]]; then
+if [[ $live_activity == 0 ]]; then
+	echo "build.sh: TernActivity.appex is left out (target iOS $IPHONEOS_DEPLOYMENT_TARGET has no Live Activities)" >&2
+elif [[ $kind == sim || -n ${TERN_IOS_PROFILE_ACTIVITY:-} ]]; then
 	swift_flags=()
 	if [[ $kind == sim ]]; then
 		swift_flags=(-Xlinker -sectcreate -Xlinker __TEXT -Xlinker __entitlements
@@ -423,7 +478,7 @@ fi
 # the app group's inbox, which the app drains (tools/ios/extensions/share;
 # `test-extensions.sh` tests the inbox's Swift on the Mac).
 share="$app/PlugIns/TernShare.appex"
-if [[ $kind == sim || -n ${TERN_IOS_PROFILE_SHARE:-} ]]; then
+if [[ $kind == sim || -n ${TERN_IOS_PROFILE_SHARE:-} || $unsigned_device == 1 ]]; then
 	swift_flags=()
 	if [[ $kind == sim ]]; then
 		swift_flags=(-Xlinker -sectcreate -Xlinker __TEXT -Xlinker __entitlements
@@ -466,7 +521,9 @@ sign_device() { # <bundle> <profile>
 # Intents metadata.
 if [[ $kind == sim ]]; then
 	codesign --force --sign - --timestamp=none "$notify"
-	codesign --force --sign - --timestamp=none "$activity"
+	if [[ -d $activity ]]; then
+		codesign --force --sign - --timestamp=none "$activity"
+	fi
 	codesign --force --sign - --timestamp=none "$share"
 	codesign --force --sign - --timestamp=none "$app"
 elif [[ -n ${TERN_IOS_IDENTITY:-} && -n ${TERN_IOS_PROFILE:-} ]]; then

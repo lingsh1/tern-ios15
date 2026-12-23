@@ -24,7 +24,7 @@ while (($#)); do
 	esac
 done
 
-tools/ios/build.sh sim >/dev/null
+bash tools/ios/build.sh sim >/dev/null
 
 devices=$(xcrun simctl list devices available -j)
 if [[ -n $device ]]; then

@@ -39,8 +39,8 @@ use super::{
 use crate::{
 	DRect, Event, WebInspector, WebNav, WebViewEvent, WebViewId, WebViewLook,
 	layers::{
-		even_corners, holes_mask, in_hole, intersect, layer_transform, pixels, rounded, set_mask,
-		set_raster,
+		HoleMask, even_corners, in_hole, intersect, layer_transform, pixels, rounded,
+		set_hole_mask, set_mask, set_raster,
 	},
 };
 
@@ -138,7 +138,7 @@ define_class!(
 /// Instance variables of [`WebFrame`].
 pub struct FrameIvars {
 	/// Its layer mask while holes cut it.
-	holes: RefCell<Option<Retained<CAShapeLayer>>>,
+	holes: RefCell<Option<HoleMask>>,
 }
 
 define_class!(
@@ -666,11 +666,7 @@ impl Entry {
 		let layer = layer_of(&self.frame);
 		let look = self.look.borrow();
 		let slot = &self.frame.ivars().holes;
-		if look.holes.is_empty() {
-			set_mask(&layer, slot, None);
-		} else {
-			set_mask(&layer, slot, Some(&holes_mask(self.shown(), &look.holes)));
-		}
+		set_hole_mask(&layer, slot, self.shown(), &look.holes);
 	}
 
 	/// Hands focus back, stops observing and loading, and leaves the view.

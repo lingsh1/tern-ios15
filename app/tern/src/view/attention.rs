@@ -259,6 +259,14 @@ pub fn open(app: &mut Tern, ask: bool) {
 	sync_sheet(app);
 	if ask {
 		carly::open(app);
+		if app
+			.ui
+			.focused()
+			.is_some_and(|f| app.ui.has_class(f, "cy-input"))
+		{
+			super::softkeys::resume(app, true);
+			app.ui.raise_keyboard();
+		}
 	}
 }
 
@@ -277,8 +285,6 @@ pub fn toggle(app: &mut Tern) {
 pub fn hold(app: &mut Tern) {
 	touch::haptic(app, Haptic::Medium);
 	open(app, true);
-	super::softkeys::resume(app, true);
-	app.ui.raise_keyboard();
 }
 
 /// Fills the sheet: Clear before the title, Chat and ⋯ before Done, the list,
