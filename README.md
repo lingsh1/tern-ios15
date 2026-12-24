@@ -1,3 +1,19 @@
+## iOS 15 兼容版本
+
+这是 Tern 原版 iOS 客户端的 iOS 15 兼容版本。
+
+为了使通知和分享扩展可用，TrollStore IPA 对主应用、通知扩展和分享扩展进行了本地签名。该版本已在 TrollStore 安装方式上测试成功，其他安装方式不保证。
+
+未签名 IPA 中保留了通知扩展和分享扩展，但在未完成相应签名和 entitlement 配置时，这两个扩展无法启用，通知和分享相关功能会受到影响。具备自行签名条件的用户可以按自己的签名流程处理。
+
+## iOS 15 Compatibility Version
+
+This is an iOS 15 compatibility version of Tern's original iOS client.
+
+The TrollStore IPA is locally signed for the main app, notification extension, and share extension so that these extensions can be used. It has been tested successfully with TrollStore; other installation methods are not guaranteed.
+
+The unsigned IPA includes the notification and share extensions, but they cannot be enabled without the required signing and entitlement configuration. Users who can sign the app themselves may use their own signing process.
+
 <p align="center">
   <img src="https://stencil.so/og/tern.jpg" alt="Tern: a neoterminal for the Electron-weary. A Tern window shows omp drawing a Mermaid diagram, a diff, typeset math and a web page.">
 </p>
