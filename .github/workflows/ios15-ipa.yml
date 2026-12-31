@@ -1,0 +1,67 @@
+name: iOS 15 IPA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build unsigned and TrollStore iOS 15 IPAs
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+
+      - name: Build the device app
+        env:
+          TERN_IOS_DEPLOYMENT_TARGET: "15.0"
+          TERN_IOS_BUILD_NUMBER: ${{ github.run_number }}
+        run: bash tools/ios/build.sh device --release -- --no-default-features --features devtools --locked
+
+      - name: Check deployment target and extensions
+        run: |
+          set -euo pipefail
+          app=target/ios/device/Tern.app
+          test "$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$app/Info.plist")" = "15.0"
+          for ext in TernNotify TernShare; do
+            bundle="$app/PlugIns/$ext.appex"
+            test -d "$bundle"
+            test -x "$bundle/$ext"
+            test "$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$bundle/Info.plist")" = "15.0"
+          done
+
+      - name: Package unsigned IPA
+        run: bash tools/ios/package-ipa.sh target/ios/device/Tern.app dist/Tern-ios15-unsigned.ipa
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: tern-ios15-unsigned-ipa
+          path: dist/Tern-ios15-unsigned.ipa
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+      - name: Create TrollStore IPA
+        run: |
+          set -euo pipefail
+          brew list ldid >/dev/null 2>&1 || brew install ldid || true
+          ldid="$(brew --prefix ldid)/bin/ldid"
+          if [[ ! -x "$ldid" ]]; then
+            ldid="$(find "$(brew --cellar ldid)" -type f -name ldid -print -quit)"
+          fi
+          test -x "$ldid"
+          python3 tools/ios/trollstore-ipa.py --ldid "$ldid" dist/Tern-ios15-unsigned.ipa dist/Tern-ios15-trollstore.ipa
+
+      - name: Upload TrollStore IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: tern-ios15-trollstore-ipa
+          path: dist/Tern-ios15-trollstore.ipa
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

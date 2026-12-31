@@ -31,7 +31,7 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>MinimumOSVersion</key>
-	<string>16.0</string>
+	<string>@MINIMUM_OS_VERSION@</string>
 	<key>UIDeviceFamily</key>
 	<array>
 		<integer>1</integer>

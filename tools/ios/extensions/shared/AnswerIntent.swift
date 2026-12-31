@@ -4,7 +4,6 @@
 // launching the app in the background when it is not running.
 import AppIntents
 import Foundation
-import os
 
 /// Where an answer goes when its intent performs: the C callback the app
 /// installed. Nothing is installed in the extension's process, and an answer
@@ -14,18 +13,35 @@ public enum TernAnswerHook {
 	/// valid for the call.
 	public typealias Handler = @convention(c) (UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<CChar>) -> Void
 
-	private static let installed = OSAllocatedUnfairLock<Handler?>(initialState: nil)
+	private final class HandlerStorage: @unchecked Sendable {
+		private let lock = NSLock()
+		private var handler: Handler?
+
+		func install(_ handler: Handler?) {
+			lock.lock()
+			defer { lock.unlock() }
+			self.handler = handler
+		}
+
+		func current() -> Handler? {
+			lock.lock()
+			defer { lock.unlock() }
+			return handler
+		}
+	}
+
+	private static let installed = HandlerStorage()
 
 	/// Installs the callback of this process, or removes it with nil.
 	public static func install(_ handler: Handler?) {
-		installed.withLock { $0 = handler }
+		installed.install(handler)
 	}
 
 	/// Calls the installed callback on the main thread and returns once it
 	/// has returned.
 	@MainActor
 	static func deliver(grant: String, ask: String, answer: String) {
-		guard let handler = installed.withLock({ $0 }) else {
+		guard let handler = installed.current() else {
 			return
 		}
 		grant.withCString { grant in
